@@ -253,19 +253,40 @@ class Helper
             ->insert($db->quoteName('#__finder_types'))
             ->columns([$db->quoteName('title'), $db->quoteName('mime')])
             ->values($db->quote($title) . ', ' . $db->quote($mime ?? ''));
-        $db->setQuery($query);
-        $db->execute();
+        $id         = $db->quoteName('id');
+        $titleField = $db->quoteName('title');
+        $serverType = $db->getServerType();
 
-        // Cache the result
-        $type        = new \stdClass();
-        $type->title = $title;
-        $type->mime  = $mime ?? '';
-        $type->id    = (int) $db->insertid();
+        // Another request may have registered the same type after we loaded the cache.
+        if ($serverType === 'mysql') {
+            $db->setQuery((string) $query . ' ON DUPLICATE KEY UPDATE ' . $id . ' = LAST_INSERT_ID(' . $id . ')');
+            $db->execute();
+            $typeId = (int) $db->insertid();
+        } elseif ($serverType === 'postgresql') {
+            $db->setQuery((string) $query . ' ON CONFLICT (' . $titleField . ') DO NOTHING');
+            $db->execute();
 
-        $types[$title] = $type;
+            // Use a fresh statement, since the conflicting row may not have been visible to the INSERT.
+            $db->setQuery(
+                $db->getQuery(true)
+                    ->select($id)
+                    ->from($db->quoteName('#__finder_types'))
+                    ->where($titleField . ' = ' . $db->quote($title))
+            );
+            $typeId = (int) $db->loadResult();
+        } else {
+            $db->setQuery($query);
+            $db->execute();
+            $typeId = (int) $db->insertid();
+        }
 
-        // Return the new id.
-        return $type->id;
+        if ($typeId < 1) {
+            throw new \RuntimeException('Could not resolve the Finder content type ID.');
+        }
+
+        $types[$title] = (object) ['id' => $typeId];
+
+        return $typeId;
     }
 
     /**

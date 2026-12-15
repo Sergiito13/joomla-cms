@@ -881,28 +881,46 @@ class LocalAdapter implements AdapterInterface
         // The helper
         $helper = new MediaHelper();
 
-        // @todo find a better way to check the input, by not writing the file to the disk
-        $tmpFile = Path::clean(\dirname($localPath) . '/' . uniqid() . '.' . strtolower(File::getExt($name)));
+        $tmpPath = (string) Factory::getApplication()->get('tmp_path');
 
-        try {
-            File::write($tmpFile, $mediaContent);
-        } catch (FilesystemException $exception) {
+        if ($tmpPath === '') {
+            $tmpPath = sys_get_temp_dir();
+        }
+
+        if (!is_dir($tmpPath)) {
             throw new \Exception(Text::_('JLIB_MEDIA_ERROR_UPLOAD_INPUT'), 500);
         }
 
-        /*
-         * Pass the normalised name so the size, MIME and executable-extension
-         * checks still run without re-validating the existing filename, which may
-         * contain non-ASCII characters preserved from earlier uploads.
-         */
-        $safeName = File::makeSafe($name) ?: $name;
+        // Reserve a private directory atomically while preserving the extension for image detection.
+        $tmpDirectory = Path::clean($tmpPath . '/joomla-media-' . bin2hex(random_bytes(16)));
 
-        $can = $helper->canUpload(['name' => $safeName, 'size' => \strlen($mediaContent), 'tmp_name' => $tmpFile], 'com_media');
+        if (!@mkdir($tmpDirectory, 0700)) {
+            throw new \Exception(Text::_('JLIB_MEDIA_ERROR_UPLOAD_INPUT'), 500);
+        }
+
+        $tmpFile = $tmpDirectory . '/upload.' . strtolower(File::getExt($name));
 
         try {
-            File::delete($tmpFile);
-        } catch (FilesystemException) {
+            try {
+                File::write($tmpFile, $mediaContent);
+            } catch (FilesystemException $exception) {
+                throw new \Exception(Text::_('JLIB_MEDIA_ERROR_UPLOAD_INPUT'), 500, $exception);
+            }
+
+            // Keep the original file name checks and content validation.
+            $safeName = File::makeSafe($name) ?: $name;
+            $can      = $helper->canUpload(['name' => $safeName, 'size' => \strlen($mediaContent), 'tmp_name' => $tmpFile], 'com_media');
+        } finally {
+            if (is_file($tmpFile)) {
+                try {
+                    File::delete($tmpFile);
+                } catch (FilesystemException) {
+                }
+            }
+
+            @rmdir($tmpDirectory);
         }
+
 
         if (!$can) {
             throw new \Exception(Text::_('JLIB_MEDIA_ERROR_UPLOAD_INPUT'), 403);
